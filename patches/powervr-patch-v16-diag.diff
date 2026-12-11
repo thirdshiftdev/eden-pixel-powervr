@@ -1,0 +1,735 @@
+diff --git a/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp b/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
+index f8e32d1..111f2f2 100644
+--- a/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
++++ b/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
+@@ -560,7 +560,21 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
+     const bool is_integer{IsTextureInteger(ctx, info)};
+     const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
+     Id color;
+-    if (ctx.stage == Stage::Fragment) {
++    if (ctx.stage == Stage::Fragment && ctx.profile.has_broken_texture_sampling && !is_integer &&
++        info.type == TextureType::Color2D && info.has_bias == 0 && info.is_depth == 0 &&
++        offset.IsEmpty()) {
++        // PowerVR diagnostic v16: texel fetch (v15) still smeared, so sampler/filter/
++        // wrap/LOD are bypassed and not the cause. Output UV as color instead of
++        // sampling: R=U, G=V. Smooth gradient in both triangles means the UV varying
++        // is correct and texture content/upload is at fault; green streaks constant
++        // down the bottom triangle means V itself is stuck in interpolation/vertex data.
++        const Id u{ctx.OpCompositeExtract(ctx.F32[1], coords, 0U)};
++        const Id v{ctx.OpCompositeExtract(ctx.F32[1], coords, 1U)};
++        const Id u_clamped{ctx.OpFClamp(ctx.F32[1], u, ctx.f32_zero_value, ctx.Const(1.0f))};
++        const Id v_clamped{ctx.OpFClamp(ctx.F32[1], v, ctx.f32_zero_value, ctx.Const(1.0f))};
++        color = ctx.OpCompositeConstruct(ctx.F32[4], u_clamped, v_clamped, ctx.Const(0.25f),
++                                         ctx.Const(1.0f));
++    } else if (ctx.stage == Stage::Fragment) {
+         const ImageOperands operands(ctx, info.has_bias != 0, false, info.has_lod_clamp != 0,
+                                      bias_lc, offset);
+         color = Emit(&EmitContext::OpImageSparseSampleImplicitLod,
+diff --git a/src/shader_recompiler/profile.h b/src/shader_recompiler/profile.h
+index 8e9c83f..72d1b23 100644
+--- a/src/shader_recompiler/profile.h
++++ b/src/shader_recompiler/profile.h
+@@ -104,6 +104,8 @@ struct Profile {
+     /// Some drivers have broken support for OpVectorExtractDynamic on subgroup mask inputs
+     bool has_broken_spirv_subgroup_mask_vector_extract_dynamic{};
+     bool has_broken_spirv_subgroup_shuffle{};
++    /// Filtered 2D sampling corrupts large quads (PowerVR); use texel fetch
++    bool has_broken_texture_sampling{};
+     u32 max_subgroup_size{};
+ 
+     u32 gl_max_compute_smem_size{};
+diff --git a/src/video_core/renderer_vulkan/maxwell_to_vk.cpp b/src/video_core/renderer_vulkan/maxwell_to_vk.cpp
+index 6c18ade..0563e10 100644
+--- a/src/video_core/renderer_vulkan/maxwell_to_vk.cpp
++++ b/src/video_core/renderer_vulkan/maxwell_to_vk.cpp
+@@ -315,6 +315,19 @@ FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with
+         }
+         break;
+     }
++    if (device.IsPowerVR()) {
++        // PowerVR lacks A8B8G8R8 storage/attachment support; R8G8B8A8 has
++        // identical layout. Map here so image, view and storage formats agree
++        // instead of only mapping when GetSupportedFormat sees storage usage.
++        switch (tuple.format) {
++        case VK_FORMAT_A8B8G8R8_UNORM_PACK32: tuple.format = VK_FORMAT_R8G8B8A8_UNORM; break;
++        case VK_FORMAT_A8B8G8R8_SNORM_PACK32: tuple.format = VK_FORMAT_R8G8B8A8_SNORM; break;
++        case VK_FORMAT_A8B8G8R8_SINT_PACK32: tuple.format = VK_FORMAT_R8G8B8A8_SINT; break;
++        case VK_FORMAT_A8B8G8R8_UINT_PACK32: tuple.format = VK_FORMAT_R8G8B8A8_UINT; break;
++        case VK_FORMAT_A8B8G8R8_SRGB_PACK32: tuple.format = VK_FORMAT_R8G8B8A8_SRGB; break;
++        default: break;
++        }
++    }
+     return {device.GetSupportedFormat(tuple.format, usage, format_type), attachable, storage};
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/pipeline_helper.h b/src/video_core/renderer_vulkan/pipeline_helper.h
+index 07de25f..c6fe6ef 100644
+--- a/src/video_core/renderer_vulkan/pipeline_helper.h
++++ b/src/video_core/renderer_vulkan/pipeline_helper.h
+@@ -12,6 +12,7 @@
+ #include <boost/container/small_vector.hpp>
+ 
+ #include "common/common_types.h"
++#include "common/logging.h"
+ #include "shader_recompiler/backend/spirv/emit_spirv.h"
+ #include "shader_recompiler/shader_info.h"
+ #include "video_core/renderer_vulkan/vk_texture_cache.h"
+@@ -371,6 +372,20 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
+                 if (null_image_view != VK_NULL_HANDLE) vk_image_view = null_image_view;
+             }
+             Sampler& sampler{texture_cache.GetSampler(sampler_id)};
++            if ((image_view.format == PixelFormat::BC7_UNORM ||
++                 image_view.format == PixelFormat::BC7_SRGB) &&
++                image_view.size.width >= 1024) {
++                static int diag_bc7_bind_count = 0;
++                if (diag_bc7_bind_count++ < 200) {
++                    LOG_WARNING(Render_Vulkan,
++                                "PowerVR diag v12 bc7bind: format={} size={}x{} gpu_addr={:#x} "
++                                "view_id={} sampler_id={} desc_type={} desc_count={} index={}",
++                                static_cast<int>(image_view.format), image_view.size.width,
++                                image_view.size.height, image_view.gpu_addr,
++                                image_view_id.Value(), sampler_id.Value(),
++                                static_cast<int>(desc.type), desc.count, index);
++                }
++            }
+             guest_descriptor_queue.AddSampledImage(vk_image_view,
+                                                    sampler.HandleFor(image_view, desc.is_depth));
+             const bool element_rescaled{texture_cache.IsRescaling(image_view)};
+diff --git a/src/video_core/renderer_vulkan/present/layer.cpp b/src/video_core/renderer_vulkan/present/layer.cpp
+index 9f4aaf3..b0d021d 100644
+--- a/src/video_core/renderer_vulkan/present/layer.cpp
++++ b/src/video_core/renderer_vulkan/present/layer.cpp
+@@ -42,11 +42,13 @@ std::size_t GetSizeInBytes(const Tegra::FramebufferConfig& framebuffer) {
+            static_cast<std::size_t>(framebuffer.height) * GetBytesPerPixel(framebuffer);
+ }
+ 
+-VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer) {
++VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer, bool is_powervr) {
+     switch (framebuffer.pixel_format) {
+     case Service::android::PixelFormat::Rgba8888:
+     case Service::android::PixelFormat::Rgbx8888:
+-        return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++        // PowerVR: A8B8G8R8 has no storage feature; raw images are created
++        // with STORAGE usage inherited by their views. R8G8B8A8 layout matches.
++        return is_powervr ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+     case Service::android::PixelFormat::Rgb565:
+         return VK_FORMAT_R5G6B5_UNORM_PACK16;
+     case Service::android::PixelFormat::Bgra8888:
+@@ -54,7 +56,7 @@ VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer) {
+     default:
+         UNIMPLEMENTED_MSG("Unknown framebuffer pixel format: {}",
+                           static_cast<u32>(framebuffer.pixel_format));
+-        return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++        return is_powervr ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+     }
+ }
+ 
+@@ -181,7 +183,7 @@ void Layer::CreateStagingBuffer(const Device& device, const Tegra::FramebufferCo
+ }
+ 
+ void Layer::CreateRawImages(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
+-    const auto format = GetFormat(framebuffer);
++    const auto format = GetFormat(framebuffer, device.IsPowerVR());
+     resource_ticks.resize(image_count);
+     raw_images.resize(image_count);
+     raw_image_views.resize(image_count);
+diff --git a/src/video_core/renderer_vulkan/present/util.cpp b/src/video_core/renderer_vulkan/present/util.cpp
+index 2ea7870..57c552d 100644
+--- a/src/video_core/renderer_vulkan/present/util.cpp
++++ b/src/video_core/renderer_vulkan/present/util.cpp
+@@ -5,6 +5,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "common/assert.h"
++#include "common/logging.h"
+ #include <ranges>
+ #include <vulkan/vulkan_core.h>
+ #include "video_core/renderer_vulkan/present/util.h"
+@@ -179,6 +180,14 @@ void DownloadColorImage(vk::CommandBuffer& cmdbuf, VkImage image, VkBuffer buffe
+ }
+ 
+ vk::ImageView CreateWrappedImageView(const Device& device, vk::Image& image, VkFormat format) {
++    if (device.IsPowerVR() && format == VK_FORMAT_A8B8G8R8_UNORM_PACK32) {
++        // Safety net: wrapped images carry STORAGE usage inherited by views,
++        // and A8B8G8R8 has no storage feature on PowerVR. Log any caller that
++        // still passes format 51 so it can be fixed at the source.
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR diag v12 wrapped view format51 remapped to R8G8B8A8");
++        format = VK_FORMAT_R8G8B8A8_UNORM;
++    }
+     return device.GetLogical().CreateImageView(VkImageViewCreateInfo{
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+         .pNext = nullptr,
+diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+index 60ca47b..7f1a2d5 100644
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+@@ -74,7 +74,11 @@ constexpr VkExtent3D CaptureImageExtent{
+     .depth = VideoCore::Capture::LinearDepth,
+ };
+ 
+-constexpr VkFormat CaptureFormat = VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++// PowerVR: A8B8G8R8 has no storage feature; capture image is created with
++// STORAGE usage inherited by its view. R8G8B8A8 has identical layout.
++VkFormat CaptureFormatFor(const Device& device) {
++    return device.IsPowerVR() ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++}
+ 
+ std::string GetReadableVersion(u32 version) {
+     return std::format("{}.{}.{}", VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version),
+@@ -363,15 +367,15 @@ void RendererVulkan::RenderAppletCaptureLayer(
+         return;
+ 
+     if (!applet_frame.image) {
+-        applet_frame.image = CreateWrappedImage(memory_allocator, CaptureImageSize, CaptureFormat);
+-        applet_frame.image_view = CreateWrappedImageView(device, applet_frame.image, CaptureFormat);
++        applet_frame.image = CreateWrappedImage(memory_allocator, CaptureImageSize, CaptureFormatFor(device));
++        applet_frame.image_view = CreateWrappedImageView(device, applet_frame.image, CaptureFormatFor(device));
+         applet_frame.framebuffer = blit_applet.CreateFramebuffer(device,
+-            VideoCore::Capture::Layout, *applet_frame.image_view, CaptureFormat);
++            VideoCore::Capture::Layout, *applet_frame.image_view, CaptureFormatFor(device));
+     }
+ 
+     scheduler.RequestOutsideRenderPassOperationContext();
+     blit_applet.DrawToFrame(device, rasterizer, &applet_frame, capture_layers, VideoCore::Capture::Layout, 1,
+-                            CaptureFormat);
++                            CaptureFormatFor(device));
+ }
+ 
+ } // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 369b342..5607314 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -461,6 +461,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
+             driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY &&
+             device.GetDriverVersion() < VK_MAKE_VERSION(512, 672, 0),
+         .has_broken_spirv_subgroup_shuffle = driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY,
++        .has_broken_texture_sampling = device.IsPowerVR(),
+         .max_subgroup_size = device.GetMaxSubgroupSize(),
+         .has_broken_robust =
+             device.IsNvidia() && device.GetNvidiaArch() <= NvidiaArchitecture::Arch_Pascal,
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 2c55e46..d0a0dac 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -259,6 +259,40 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
+             pipeline->SetAttributeHandle(attribute_handle_runs.front().handle);
+         }
+     }
++    if (device.IsPowerVR()) {
++        static int diag_draw_count = 0;
++        if (diag_draw_count++ < 400) {
++            const auto& regs = maxwell3d->regs;
++            const auto& ds = maxwell3d->draw_manager.draw_state;
++            const auto& vp = regs.viewport_transform[0];
++            std::string attribs;
++            for (size_t i = 0; i < regs.vertex_attrib_format.size(); ++i) {
++                const auto& a = regs.vertex_attrib_format[i];
++                if (a.size == Maxwell::VertexAttribute::Size::Invalid) continue;
++                attribs += std::format(" a{}:buf{} off{} size{} type{} const{} bgra{}", i,
++                                       a.buffer.Value(), a.offset.Value(),
++                                       static_cast<int>(a.size.Value()),
++                                       static_cast<int>(a.type.Value()), a.constant.Value(),
++                                       a.bgra.Value());
++            }
++            std::string streams;
++            for (size_t i = 0; i < regs.vertex_streams.size(); ++i) {
++                const auto& st = regs.vertex_streams[i];
++                if (!st.IsEnabled()) continue;
++                streams += std::format(" s{}:stride{} addr{:#x} freq{}", i, st.stride.Value(),
++                                       st.Address(), st.frequency);
++            }
++            LOG_WARNING(Render_Vulkan,
++                        "PowerVR diag v12 draw: n={} indexed={} topology={} vcount={} vfirst={} "
++                        "icount={} ifirst={} ifmt={} base_index={} vp_scale={}x{} vp_trans={}x{} "
++                        "attribs[{}] streams[{}]",
++                        diag_draw_count, is_indexed, static_cast<int>(ds.topology),
++                        ds.vertex_buffer.count, ds.vertex_buffer.first, ds.index_buffer.count,
++                        ds.index_buffer.first, static_cast<int>(ds.index_buffer.format),
++                        ds.base_index, vp.scale_x, vp.scale_y, vp.translate_x, vp.translate_y,
++                        attribs, streams);
++        }
++    }
+     if (!pipeline->Configure(is_indexed))
+         return;
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+index fea5398..b16cc11 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+@@ -27,22 +27,26 @@ namespace Vulkan {
+ 
+ namespace {
+ 
+-VkSurfaceFormatKHR ChooseSwapSurfaceFormat(vk::Span<VkSurfaceFormatKHR> formats) {
++VkSurfaceFormatKHR ChooseSwapSurfaceFormat(vk::Span<VkSurfaceFormatKHR> formats, bool prefer_rgba = false) {
+     if (formats.size() == 1 && formats[0].format == VK_FORMAT_UNDEFINED) {
+         VkSurfaceFormatKHR format;
+-        format.format = VK_FORMAT_B8G8R8A8_UNORM;
++        format.format = prefer_rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+         format.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+         return format;
+     }
+-    const auto& found = std::find_if(formats.begin(), formats.end(), [](const auto& format) {
+-        return format.format == VK_FORMAT_B8G8R8A8_UNORM &&
++    const VkFormat preferred = prefer_rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
++    const auto& found = std::find_if(formats.begin(), formats.end(), [preferred](const auto& format) {
++        return format.format == preferred &&
+                format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+     });
+     return found != formats.end() ? *found : formats[0];
+ }
+ 
+ static VkPresentModeKHR ChooseSwapPresentMode(bool has_imm, bool has_mailbox,
+-                                              bool has_fifo_relaxed) {
++                                              bool has_fifo_relaxed, bool force_fifo = false) {
++    if (force_fifo) {
++        return VK_PRESENT_MODE_FIFO_KHR;
++    }
+     // Mailbox doesn't lock the application like FIFO (vsync)
+     // FIFO present mode locks the framerate to the monitor's refresh rate
+     Settings::VSyncMode setting = [has_imm, has_mailbox]() {
+@@ -262,8 +266,8 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
+                                  VK_PRESENT_MODE_FIFO_RELAXED_KHR) != present_modes.end();
+ 
+     const VkCompositeAlphaFlagBitsKHR alpha_flags{ChooseAlphaFlags(capabilities)};
+-    surface_format = ChooseSwapSurfaceFormat(formats);
+-    present_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed);
++    surface_format = ChooseSwapSurfaceFormat(formats, device.IsPowerVR());
++    present_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed, device.IsPowerVR());
+ 
+     u32 requested_image_count{capabilities.minImageCount + 1};
+     // Ensure Triple buffering if possible.
+@@ -338,14 +342,34 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
+     swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+ 
+     extent = swapchain_ci.imageExtent;
++    if (device.IsPowerVR()) {
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR swapchain v12: extent={}x{} surface_format={} view_format_pending "
++                    "present_mode={} preTransform={} currentTransform={} "
++                    "currentExtent={}x{} minImageCount={} requested={}",
++                    extent.width, extent.height, static_cast<int>(surface_format.format),
++                    static_cast<int>(present_mode), static_cast<int>(swapchain_ci.preTransform),
++                    static_cast<int>(capabilities.currentTransform),
++                    capabilities.currentExtent.width, capabilities.currentExtent.height,
++                    capabilities.minImageCount, requested_image_count);
++    }
+ 
+     images = swapchain.GetImages();
+     image_count = static_cast<u32>(images.size());
++    if (device.IsPowerVR()) {
++        // Match view format to surface format; mutable-format mismatch
++        // corrupts live presentation on PowerVR stock driver.
++        image_view_format = surface_format.format;
++    }
+ #ifdef __ANDROID__
+-    // Android is already ordered the same as Switch.
+-    image_view_format = VK_FORMAT_R8G8B8A8_UNORM;
++    else {
++        // Android is already ordered the same as Switch.
++        image_view_format = VK_FORMAT_R8G8B8A8_UNORM;
++    }
+ #else
+-    image_view_format = VK_FORMAT_B8G8R8A8_UNORM;
++    else {
++        image_view_format = VK_FORMAT_B8G8R8A8_UNORM;
++    }
+ #endif
+ }
+ 
+@@ -366,7 +390,7 @@ void Swapchain::Destroy() {
+ }
+ 
+ bool Swapchain::NeedsPresentModeUpdate() const {
+-    const auto requested_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed);
++    const auto requested_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed, device.IsPowerVR());
+     return present_mode != requested_mode;
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_texture_cache.cpp b/src/video_core/renderer_vulkan/vk_texture_cache.cpp
+index 3480e37..3f0852b 100644
+--- a/src/video_core/renderer_vulkan/vk_texture_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_texture_cache.cpp
+@@ -60,6 +60,11 @@ constexpr bool ENABLE_MSAA_RESOLVE_CONSUME = true;
+ constexpr bool ENABLE_MSAA_COLOR_DISCARD = true;
+ constexpr bool ENABLE_MSAA_DEPTH_STENCIL_DISCARD = true;
+ 
++// PowerVR diag v12: bounded counters so diagnostic logging stays usable.
++bool DiagBudget(int& counter, int limit) {
++    return counter++ < limit;
++}
++
+ [[nodiscard]] constexpr bool NeedsExplicitBorderColorFormat(VkFormat format) {
+     switch (format) {
+     case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
+@@ -228,7 +233,40 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
+         .viewFormatCount = static_cast<u32>(view_formats.size()),
+         .pViewFormats = view_formats.data(),
+     };
+-    if (view_formats.size() > 1) {
++    // PowerVR: converted BCn images are sampled-only RGBA8; mutable-format
++    // plus storage usage from the view-format list is a driver-bug suspect
++    // for large-texture smearing, so keep them plain.
++    const bool powervr_converted_bcn = device.IsPowerVR() &&
++                                       VideoCore::Surface::IsPixelFormatBCn(info.format) &&
++                                       !device.IsOptimalBcnSupported();
++    if (powervr_converted_bcn && view_formats.size() > 1 &&
++        (info.size.width >= 512 || info.size.height >= 512)) {
++        static int diag_bcn_count = 0;
++        if (DiagBudget(diag_bcn_count, 50)) {
++            LOG_WARNING(Render_Vulkan,
++                        "PowerVR diag v12 bcn image: guest_format={} size={}x{} "
++                        "view_formats={} usage={} mutable_format=skipped",
++                        static_cast<int>(info.format), info.size.width, info.size.height,
++                        view_formats.size(), static_cast<u32>(image_ci.usage));
++        }
++    }
++    if (powervr_converted_bcn) {
++        // PowerVR v10: converted BCn art smears diagonally with optimal
++        // tiling; linear tiling bypasses the TBDR texture layout path.
++        // These images are sampled-only (usage 7), no storage/attachment.
++        image_ci.tiling = VK_IMAGE_TILING_LINEAR;
++        if (info.size.width >= 512 || info.size.height >= 512) {
++            static int diag_linear_count = 0;
++            if (DiagBudget(diag_linear_count, 50)) {
++                LOG_WARNING(Render_Vulkan,
++                            "PowerVR diag v12 bcn image: guest_format={} size={}x{} "
++                            "tiling=linear usage={}",
++                            static_cast<int>(info.format), info.size.width, info.size.height,
++                            static_cast<u32>(image_ci.usage));
++            }
++        }
++    }
++    if (view_formats.size() > 1 && !powervr_converted_bcn) {
+         image_ci.flags |=
+             VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+ 
+@@ -954,7 +992,7 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
+     for (size_t index_a = 0; index_a < VideoCore::Surface::MaxPixelFormat; index_a++) {
+         const auto image_format = static_cast<PixelFormat>(index_a);
+         if (IsPixelFormatASTC(image_format) && !device.IsOptimalAstcSupported()) {
+-            view_formats[index_a].push_back(VK_FORMAT_A8B8G8R8_UNORM_PACK32);
++            view_formats[index_a].push_back(device.IsPowerVR() ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+         }
+         for (size_t index_b = 0; index_b < VideoCore::Surface::MaxPixelFormat; index_b++) {
+             const auto view_format = static_cast<PixelFormat>(index_b);
+@@ -1938,6 +1976,20 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
+       original_image(MakeImage(runtime_.device, runtime_.memory_allocator, info,
+                                runtime->ViewFormats(info.format))),
+       aspect_mask(ImageAspectMask(info.format)) {
++    if (runtime->device.IsPowerVR() && (info.size.width >= 512 || info.size.height >= 512)) {
++        static int diag_image_count = 0;
++        if (DiagBudget(diag_image_count, 200)) {
++            LOG_WARNING(Render_Vulkan,
++                        "PowerVR diag v12 image: guest_format={} type={} size={}x{}x{} "
++                        "levels={} layers={} samples={} pitch={} block={}x{}x{} "
++                        "layer_stride={} tile_spacing={} sparse={} gpu_addr={:#x}",
++                        static_cast<int>(info.format), static_cast<int>(info.type),
++                        info.size.width, info.size.height, info.size.depth,
++                        info.resources.levels, info.resources.layers, info.num_samples,
++                        info.pitch, info.block.width, info.block.height, info.block.depth,
++                        info.layer_stride, info.tile_width_spacing, info.is_sparse, gpu_addr);
++        }
++    }
+     if (IsPixelFormatASTC(info.format) && !runtime->device.IsOptimalAstcSupported()) {
+         switch (Settings::values.accelerate_astc.GetValue()) {
+         case Settings::AstcDecodeMode::Gpu:
+@@ -1965,7 +2017,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
+     storage_image_views.resize(info.resources.levels);
+     if (WillUseAcceleratedAstcDecode(runtime->device, info)) {
+         const auto& device = runtime->device.GetLogical();
+-        const VkFormat storage_format = VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++        const VkFormat storage_format = runtime->device.IsPowerVR() ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+         for (s32 level = 0; level < info.resources.levels; ++level) {
+             storage_image_views[level] =
+                 MakeStorageView(device, level, *original_image, storage_format);
+@@ -2149,6 +2201,37 @@ bool Image::UploadSwizzledFromBuffer(VkBuffer buffer, VkDeviceSize offset) {
+ }
+ 
+ void Image::UploadMemory(const StagingBufferRef& map, std::span<const BufferImageCopy> copies) {
++    if (runtime != nullptr && runtime->device.IsPowerVR() && info.size.width >= 1024 &&
++        (info.format == VideoCore::Surface::PixelFormat::BC7_UNORM ||
++         info.format == VideoCore::Surface::PixelFormat::BC7_SRGB)) {
++        static int diag_hash_count = 0;
++        if (DiagBudget(diag_hash_count, 50)) {
++            u64 hash = 1469598103934665603ULL;
++            u64 bytes = 0;
++            for (const auto& copy : copies) {
++                const size_t row_bytes = static_cast<size_t>(copy.image_extent.width) * 4;
++                for (u32 y = 0; y < copy.image_extent.height; ++y) {
++                    const size_t stride = copy.buffer_row_length != 0
++                                              ? static_cast<size_t>(copy.buffer_row_length) * 4
++                                              : row_bytes;
++                    const size_t offset = static_cast<size_t>(copy.buffer_offset) + y * stride;
++                    if (offset + row_bytes > map.mapped_span.size()) {
++                        break;
++                    }
++                    for (size_t i = 0; i < row_bytes; ++i) {
++                        hash ^= map.mapped_span[offset + i];
++                        hash *= 1099511628211ULL;
++                    }
++                    bytes += row_bytes;
++                }
++            }
++            LOG_WARNING(Render_Vulkan,
++                        "PowerVR diag v12 bc7hash: format={} size={}x{} gpu_addr={:#x} "
++                        "copies={} bytes={} fnv1a64={:#018x}",
++                        static_cast<u32>(info.format), info.size.width, info.size.height,
++                        gpu_addr, copies.size(), bytes, hash);
++        }
++    }
+     UploadMemory(map.buffer, map.offset, copies);
+ }
+ 
+@@ -2407,7 +2490,7 @@ VkImageView Image::StorageImageView(s32 level) noexcept {
+         auto format_info =
+             MaxwellToVK::SurfaceFormat(runtime->device, FormatType::Optimal, true, info.format);
+         if (WillUseAcceleratedAstcDecode(runtime->device, info)) {
+-            format_info.format = VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++            format_info.format = runtime->device.IsPowerVR() ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+         }
+         view = MakeStorageView(runtime->device.GetLogical(), level, *(this->*current_image),
+                                format_info.format);
+@@ -2625,6 +2708,25 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
+     const VkImageUsageFlags requested_view_usage = ImageUsageFlags(format_info, format);
+     const VkImageUsageFlags image_usage = image.UsageFlags();
+     const VkImageUsageFlags clamped_view_usage = requested_view_usage & image_usage;
++    if (device->IsPowerVR() && (size.width >= 512 || size.height >= 512)) {
++        static int diag_view_count = 0;
++        if (DiagBudget(diag_view_count, 200)) {
++            LOG_WARNING(Render_Vulkan,
++                        "PowerVR diag v12 view: guest_format={} host_format={} type={} "
++                        "size={}x{}x{} base_level={} levels={} base_layer={} layers={} "
++                        "swizzle={},{},{},{} identity={} usage_req={} usage_img={} "
++                        "usage_clamped={} attachable={} storage={} gpu_addr={:#x}",
++                        static_cast<int>(format), static_cast<int>(format_info.format),
++                        static_cast<int>(type), size.width, size.height, size.depth,
++                        info.range.base.level, info.range.extent.levels,
++                        info.range.base.layer, info.range.extent.layers,
++                        static_cast<int>(swizzle[0]), static_cast<int>(swizzle[1]),
++                        static_cast<int>(swizzle[2]), static_cast<int>(swizzle[3]),
++                        has_identity_swizzle, requested_view_usage, image_usage,
++                        clamped_view_usage, format_info.attachable, format_info.storage,
++                        gpu_addr);
++        }
++    }
+     const VkImageViewUsageCreateInfo image_view_usage{
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+         .pNext = nullptr,
+@@ -2714,7 +2816,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::NullImageV
+     null_image = MakeImage(*device, runtime.memory_allocator, info, {});
+     image_handle = *null_image;
+     for (u32 i = 0; i < Shader::NUM_TEXTURE_TYPES; i++) {
+-        image_views[i] = MakeView(VK_FORMAT_A8B8G8R8_UNORM_PACK32, VK_IMAGE_ASPECT_COLOR_BIT);
++        image_views[i] = MakeView(device->IsPowerVR() ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32, VK_IMAGE_ASPECT_COLOR_BIT);
+     }
+ }
+ 
+@@ -2857,6 +2959,23 @@ Sampler::Sampler(TextureCacheRuntime& runtime, const Tegra::Texture::TSCEntry& t
+ 
+     const f32 max_anisotropy = std::clamp(tsc.MaxAnisotropy(), 1.0f, 16.0f);
+     default_anisotropy = static_cast<f32>(1U << tsc.max_anisotropy);
++    if (device.IsPowerVR()) {
++        static int diag_sampler_count = 0;
++        if (DiagBudget(diag_sampler_count, 100)) {
++            LOG_WARNING(Render_Vulkan,
++                        "PowerVR diag v12 sampler: aniso={} default_aniso={} guest_aniso_pow={} "
++                        "wrap={},{},{} mag={} min={} mipmap={} lod_bias={} "
++                        "min_lod={} max_lod={} reduction={} depth_compare={} srgb_conv={}",
++                        max_anisotropy, default_anisotropy,
++                        static_cast<int>(tsc.max_anisotropy), static_cast<int>(tsc.wrap_u.Value()),
++                        static_cast<int>(tsc.wrap_v.Value()), static_cast<int>(tsc.wrap_p.Value()),
++                        static_cast<int>(tsc.mag_filter.Value()), static_cast<int>(tsc.min_filter.Value()),
++                        static_cast<int>(tsc.mipmap_filter.Value()), tsc.LodBias(), tsc.MinLod(),
++                        tsc.MaxLod(), static_cast<int>(tsc.reduction_filter.Value()),
++                        static_cast<int>(tsc.depth_compare_enabled),
++                        static_cast<int>(tsc.srgb_conversion));
++        }
++    }
+ 
+     const VkFilter mag_filter{MaxwellToVK::Sampler::Filter(tsc.mag_filter)};
+     const VkFilter min_filter{MaxwellToVK::Sampler::Filter(tsc.min_filter)};
+@@ -3179,6 +3298,23 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
+     }
+ 
+     num_color_buffers = static_cast<u32>(num_colors);
++    if (runtime.device.IsPowerVR()) {
++        static int diag_fb_count = 0;
++        if (DiagBudget(diag_fb_count, 100)) {
++            LOG_WARNING(Render_Vulkan,
++                        "PowerVR diag v12 framebuffer: area={}x{} colors={} "
++                        "color_formats={},{},{},{} depth_format={} samples={} layers={} "
++                        "rescaled={} resolve_color={} resolve_depth={} attachments={}",
++                        render_area.width, render_area.height, num_colors,
++                        static_cast<int>(renderpass_key.color_formats[0]),
++                        static_cast<int>(renderpass_key.color_formats[1]),
++                        static_cast<int>(renderpass_key.color_formats[2]),
++                        static_cast<int>(renderpass_key.color_formats[3]),
++                        static_cast<int>(renderpass_key.depth_format),
++                        static_cast<int>(samples), num_layers, is_rescaled,
++                        do_resolve_color, do_resolve_depth_stencil, attachments.size());
++        }
++    }
+     CreateVkFramebuffer(runtime, attachments, static_cast<u32>((std::max)(num_layers, 1)));
+ }
+ 
+diff --git a/src/video_core/vulkan_common/vulkan_device.cpp b/src/video_core/vulkan_common/vulkan_device.cpp
+index 4897232..323df8e 100644
+--- a/src/video_core/vulkan_common/vulkan_device.cpp
++++ b/src/video_core/vulkan_common/vulkan_device.cpp
+@@ -106,6 +106,33 @@ constexpr std::array B10G11R11_UFLOAT_PACK32{
+     VK_FORMAT_UNDEFINED,
+ };
+ 
++// A8B8G8R8_*_PACK32 and R8G8B8A8_* have identical texel layout and
++// component semantics; only the packed-format spelling differs.
++constexpr std::array A8B8G8R8_UNORM_PACK32{
++    VK_FORMAT_R8G8B8A8_UNORM,
++    VK_FORMAT_UNDEFINED,
++};
++
++constexpr std::array A8B8G8R8_SNORM_PACK32{
++    VK_FORMAT_R8G8B8A8_SNORM,
++    VK_FORMAT_UNDEFINED,
++};
++
++constexpr std::array A8B8G8R8_UINT_PACK32{
++    VK_FORMAT_R8G8B8A8_UINT,
++    VK_FORMAT_UNDEFINED,
++};
++
++constexpr std::array A8B8G8R8_SINT_PACK32{
++    VK_FORMAT_R8G8B8A8_SINT,
++    VK_FORMAT_UNDEFINED,
++};
++
++constexpr std::array A8B8G8R8_SRGB_PACK32{
++    VK_FORMAT_R8G8B8A8_SRGB,
++    VK_FORMAT_UNDEFINED,
++};
++
+ } // namespace Alternatives
+ 
+ template <typename T>
+@@ -140,6 +167,16 @@ constexpr const VkFormat* GetFormatAlternatives(VkFormat format) {
+         return Alternatives::VK_FORMAT_A4B4G4R4_UNORM_PACK16.data();
+     case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+         return Alternatives::B10G11R11_UFLOAT_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
++        return Alternatives::A8B8G8R8_UNORM_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_SNORM_PACK32:
++        return Alternatives::A8B8G8R8_SNORM_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_UINT_PACK32:
++        return Alternatives::A8B8G8R8_UINT_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_SINT_PACK32:
++        return Alternatives::A8B8G8R8_SINT_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
++        return Alternatives::A8B8G8R8_SRGB_PACK32.data();
+     default:
+         return nullptr;
+     }
+@@ -469,6 +506,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+     const bool is_mvk = driver_id == VK_DRIVER_ID_MOLTENVK;
+     const bool is_qualcomm = driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
+     const bool is_turnip = driver_id == VK_DRIVER_ID_MESA_TURNIP;
++    const bool is_powervr = properties.properties.vendorID == 0x1010;
+ 
+     if (!is_suitable)
+         LOG_WARNING(Render_Vulkan, "Unsuitable driver - continuing anyways");
+@@ -661,7 +699,17 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+         properties.properties.limits.maxVertexInputBindings = 32;
+     }
+ 
+-    const auto dyna_state = Settings::values.dyna_state.GetValue();
++    // PowerVR: variant 1 capped EDS at EDS1 and fixed Battle Cats presentation.
++    // Variant 2 disabled all EDS and variant 3 disabled custom border color;
++    // Hades smearing was identical in both, so neither is the smear cause.
++    // Variant 4 restores border color and instead maps unsupported
++    // A8B8G8R8 packed formats to R8G8B8A8 in GetSupportedFormat.
++    const auto dyna_state = is_powervr ? Settings::ExtendedDynamicState::EDS1
++                                       : Settings::values.dyna_state.GetValue();
++    if (is_powervr) {
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR quirk v12: EDS capped at EDS1, A8B8G8R8 alternatives, diagnostic logging");
++    }
+     switch (dyna_state) {
+     case Settings::ExtendedDynamicState::Disabled:
+         // Level 0: Disable all extended dynamic state extensions
+@@ -676,6 +724,17 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+         break;
+     case Settings::ExtendedDynamicState::EDS1:
+         // Level 1: Enable EDS1, disable EDS2 and EDS3
++        if (is_powervr && extensions.extended_dynamic_state) {
++            // GetSuitability cleared the feature when the user setting was
++            // Disabled but left the extension bool set, so the renderer
++            // issued vkCmdSet* dynamic-state commands without the feature
++            // enabled (VUID 08971). Actually enable it so they are legal.
++            features.extended_dynamic_state.extendedDynamicState = true;
++            LOG_WARNING(Render_Vulkan,
++                        "PowerVR quirk v12: EDS1 feature re-enabled (extension={} feature={})",
++                        extensions.extended_dynamic_state,
++                        features.extended_dynamic_state.extendedDynamicState);
++        }
+         RemoveExtensionFeature(extensions.extended_dynamic_state2, features.extended_dynamic_state2,
+                               VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
+         RemoveExtensionFeature(extensions.extended_dynamic_state3, features.extended_dynamic_state3,
+@@ -697,7 +756,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+     }
+ 
+     // VK_EXT_vertex_input_dynamic_state
+-    if (!Settings::values.vertex_input_dynamic_state.GetValue()) {
++    if (is_powervr || !Settings::values.vertex_input_dynamic_state.GetValue()) {
+         RemoveExtensionFeature(extensions.vertex_input_dynamic_state, features.vertex_input_dynamic_state, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+     }
+ 
+@@ -877,12 +936,23 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
+ 
+     std::size_t i = 0;
+     for (VkFormat alternative = *alternatives; alternative; alternative = alternatives[++i]) {
++        // Variant 4 test isolation: A8B8G8R8 -> R8G8B8A8 alternatives are
++        // only taken on PowerVR, where issue #398 logs show the packed
++        // formats unsupported for sampled+storage+attachment+transfer
++        // usage and the wanted format was used anyway.
++        const bool is_abgr8_alternative =
++            wanted_format >= VK_FORMAT_A8B8G8R8_UNORM_PACK32 &&
++            wanted_format <= VK_FORMAT_A8B8G8R8_SRGB_PACK32;
++        if (is_abgr8_alternative && !IsPowerVR()) {
++            continue;
++        }
+         if (!IsFormatSupported(alternative, wanted_usage, format_type)) {
+             continue;
+         }
+-        LOG_DEBUG(Render_Vulkan,
+-                  "Emulating format={} with alternative format={} with usage={} and type={}",
+-                  wanted_format, alternative, wanted_usage, format_type);
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR quirk v12: emulating format={} with alternative format={} "
++                    "with usage={} and type={}",
++                    wanted_format, alternative, wanted_usage, format_type);
+         return alternative;
+     }
+ 
+diff --git a/src/video_core/vulkan_common/vulkan_device.h b/src/video_core/vulkan_common/vulkan_device.h
+index 8e1ed38..d0e1cfa 100644
+--- a/src/video_core/vulkan_common/vulkan_device.h
++++ b/src/video_core/vulkan_common/vulkan_device.h
+@@ -573,9 +573,16 @@ FN_MAX_LIMIT_LIST
+         return extensions.pipeline_executable_properties;
+     }
+ 
++    /// Returns true for Imagination PowerVR GPUs (Pixel Tensor).
++    bool IsPowerVR() const {
++        return properties.properties.vendorID == 0x1010;
++    }
++
+     /// Returns true if VK_KHR_swapchain_mutable_format is enabled.
+     bool IsKhrSwapchainMutableFormatEnabled() const {
+-        return extensions.swapchain_mutable_format;
++        // PowerVR stock driver corrupts live presentation with mutable-format
++        // swapchains (correct pause snapshot, speckled live frame).
++        return extensions.swapchain_mutable_format && !IsPowerVR();
+     }
+ 
+     /// Returns true if VK_KHR_shader_float_controls is enabled.

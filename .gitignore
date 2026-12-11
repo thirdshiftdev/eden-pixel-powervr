@@ -1,0 +1,14 @@
+*.apk
+*.aab
+eden_log*.txt
+eden_gpu*.log
+*.log
+dump/
+keys/
+firmware/
+games/
+*.nsp
+*.xci
+*.nca
+prod.keys
+title.keys

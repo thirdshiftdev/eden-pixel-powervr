@@ -1,0 +1,234 @@
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+index fea5398..dbd5b05 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+@@ -27,22 +27,26 @@ namespace Vulkan {
+ 
+ namespace {
+ 
+-VkSurfaceFormatKHR ChooseSwapSurfaceFormat(vk::Span<VkSurfaceFormatKHR> formats) {
++VkSurfaceFormatKHR ChooseSwapSurfaceFormat(vk::Span<VkSurfaceFormatKHR> formats, bool prefer_rgba = false) {
+     if (formats.size() == 1 && formats[0].format == VK_FORMAT_UNDEFINED) {
+         VkSurfaceFormatKHR format;
+-        format.format = VK_FORMAT_B8G8R8A8_UNORM;
++        format.format = prefer_rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+         format.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+         return format;
+     }
+-    const auto& found = std::find_if(formats.begin(), formats.end(), [](const auto& format) {
+-        return format.format == VK_FORMAT_B8G8R8A8_UNORM &&
++    const VkFormat preferred = prefer_rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
++    const auto& found = std::find_if(formats.begin(), formats.end(), [preferred](const auto& format) {
++        return format.format == preferred &&
+                format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+     });
+     return found != formats.end() ? *found : formats[0];
+ }
+ 
+ static VkPresentModeKHR ChooseSwapPresentMode(bool has_imm, bool has_mailbox,
+-                                              bool has_fifo_relaxed) {
++                                              bool has_fifo_relaxed, bool force_fifo = false) {
++    if (force_fifo) {
++        return VK_PRESENT_MODE_FIFO_KHR;
++    }
+     // Mailbox doesn't lock the application like FIFO (vsync)
+     // FIFO present mode locks the framerate to the monitor's refresh rate
+     Settings::VSyncMode setting = [has_imm, has_mailbox]() {
+@@ -262,8 +266,8 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
+                                  VK_PRESENT_MODE_FIFO_RELAXED_KHR) != present_modes.end();
+ 
+     const VkCompositeAlphaFlagBitsKHR alpha_flags{ChooseAlphaFlags(capabilities)};
+-    surface_format = ChooseSwapSurfaceFormat(formats);
+-    present_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed);
++    surface_format = ChooseSwapSurfaceFormat(formats, device.IsPowerVR());
++    present_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed, device.IsPowerVR());
+ 
+     u32 requested_image_count{capabilities.minImageCount + 1};
+     // Ensure Triple buffering if possible.
+@@ -338,14 +342,34 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
+     swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+ 
+     extent = swapchain_ci.imageExtent;
++    if (device.IsPowerVR()) {
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR swapchain v4: extent={}x{} surface_format={} view_format_pending "
++                    "present_mode={} preTransform={} currentTransform={} "
++                    "currentExtent={}x{} minImageCount={} requested={}",
++                    extent.width, extent.height, static_cast<int>(surface_format.format),
++                    static_cast<int>(present_mode), static_cast<int>(swapchain_ci.preTransform),
++                    static_cast<int>(capabilities.currentTransform),
++                    capabilities.currentExtent.width, capabilities.currentExtent.height,
++                    capabilities.minImageCount, requested_image_count);
++    }
+ 
+     images = swapchain.GetImages();
+     image_count = static_cast<u32>(images.size());
++    if (device.IsPowerVR()) {
++        // Match view format to surface format; mutable-format mismatch
++        // corrupts live presentation on PowerVR stock driver.
++        image_view_format = surface_format.format;
++    }
+ #ifdef __ANDROID__
+-    // Android is already ordered the same as Switch.
+-    image_view_format = VK_FORMAT_R8G8B8A8_UNORM;
++    else {
++        // Android is already ordered the same as Switch.
++        image_view_format = VK_FORMAT_R8G8B8A8_UNORM;
++    }
+ #else
+-    image_view_format = VK_FORMAT_B8G8R8A8_UNORM;
++    else {
++        image_view_format = VK_FORMAT_B8G8R8A8_UNORM;
++    }
+ #endif
+ }
+ 
+@@ -366,7 +390,7 @@ void Swapchain::Destroy() {
+ }
+ 
+ bool Swapchain::NeedsPresentModeUpdate() const {
+-    const auto requested_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed);
++    const auto requested_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed, device.IsPowerVR());
+     return present_mode != requested_mode;
+ }
+ 
+diff --git a/src/video_core/vulkan_common/vulkan_device.cpp b/src/video_core/vulkan_common/vulkan_device.cpp
+index 4897232..1bd73c6 100644
+--- a/src/video_core/vulkan_common/vulkan_device.cpp
++++ b/src/video_core/vulkan_common/vulkan_device.cpp
+@@ -106,6 +106,33 @@ constexpr std::array B10G11R11_UFLOAT_PACK32{
+     VK_FORMAT_UNDEFINED,
+ };
+ 
++// A8B8G8R8_*_PACK32 and R8G8B8A8_* have identical texel layout and
++// component semantics; only the packed-format spelling differs.
++constexpr std::array A8B8G8R8_UNORM_PACK32{
++    VK_FORMAT_R8G8B8A8_UNORM,
++    VK_FORMAT_UNDEFINED,
++};
++
++constexpr std::array A8B8G8R8_SNORM_PACK32{
++    VK_FORMAT_R8G8B8A8_SNORM,
++    VK_FORMAT_UNDEFINED,
++};
++
++constexpr std::array A8B8G8R8_UINT_PACK32{
++    VK_FORMAT_R8G8B8A8_UINT,
++    VK_FORMAT_UNDEFINED,
++};
++
++constexpr std::array A8B8G8R8_SINT_PACK32{
++    VK_FORMAT_R8G8B8A8_SINT,
++    VK_FORMAT_UNDEFINED,
++};
++
++constexpr std::array A8B8G8R8_SRGB_PACK32{
++    VK_FORMAT_R8G8B8A8_SRGB,
++    VK_FORMAT_UNDEFINED,
++};
++
+ } // namespace Alternatives
+ 
+ template <typename T>
+@@ -140,6 +167,16 @@ constexpr const VkFormat* GetFormatAlternatives(VkFormat format) {
+         return Alternatives::VK_FORMAT_A4B4G4R4_UNORM_PACK16.data();
+     case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+         return Alternatives::B10G11R11_UFLOAT_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
++        return Alternatives::A8B8G8R8_UNORM_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_SNORM_PACK32:
++        return Alternatives::A8B8G8R8_SNORM_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_UINT_PACK32:
++        return Alternatives::A8B8G8R8_UINT_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_SINT_PACK32:
++        return Alternatives::A8B8G8R8_SINT_PACK32.data();
++    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
++        return Alternatives::A8B8G8R8_SRGB_PACK32.data();
+     default:
+         return nullptr;
+     }
+@@ -469,6 +506,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+     const bool is_mvk = driver_id == VK_DRIVER_ID_MOLTENVK;
+     const bool is_qualcomm = driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
+     const bool is_turnip = driver_id == VK_DRIVER_ID_MESA_TURNIP;
++    const bool is_powervr = properties.properties.vendorID == 0x1010;
+ 
+     if (!is_suitable)
+         LOG_WARNING(Render_Vulkan, "Unsuitable driver - continuing anyways");
+@@ -661,7 +699,17 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+         properties.properties.limits.maxVertexInputBindings = 32;
+     }
+ 
+-    const auto dyna_state = Settings::values.dyna_state.GetValue();
++    // PowerVR: variant 1 capped EDS at EDS1 and fixed Battle Cats presentation.
++    // Variant 2 disabled all EDS and variant 3 disabled custom border color;
++    // Hades smearing was identical in both, so neither is the smear cause.
++    // Variant 4 restores border color and instead maps unsupported
++    // A8B8G8R8 packed formats to R8G8B8A8 in GetSupportedFormat.
++    const auto dyna_state = is_powervr ? Settings::ExtendedDynamicState::EDS1
++                                       : Settings::values.dyna_state.GetValue();
++    if (is_powervr) {
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR quirk v4: EDS capped at EDS1, A8B8G8R8 format alternatives enabled");
++    }
+     switch (dyna_state) {
+     case Settings::ExtendedDynamicState::Disabled:
+         // Level 0: Disable all extended dynamic state extensions
+@@ -697,7 +745,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+     }
+ 
+     // VK_EXT_vertex_input_dynamic_state
+-    if (!Settings::values.vertex_input_dynamic_state.GetValue()) {
++    if (is_powervr || !Settings::values.vertex_input_dynamic_state.GetValue()) {
+         RemoveExtensionFeature(extensions.vertex_input_dynamic_state, features.vertex_input_dynamic_state, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+     }
+ 
+@@ -877,12 +925,23 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
+ 
+     std::size_t i = 0;
+     for (VkFormat alternative = *alternatives; alternative; alternative = alternatives[++i]) {
++        // Variant 4 test isolation: A8B8G8R8 -> R8G8B8A8 alternatives are
++        // only taken on PowerVR, where issue #398 logs show the packed
++        // formats unsupported for sampled+storage+attachment+transfer
++        // usage and the wanted format was used anyway.
++        const bool is_abgr8_alternative =
++            wanted_format >= VK_FORMAT_A8B8G8R8_UNORM_PACK32 &&
++            wanted_format <= VK_FORMAT_A8B8G8R8_SRGB_PACK32;
++        if (is_abgr8_alternative && !IsPowerVR()) {
++            continue;
++        }
+         if (!IsFormatSupported(alternative, wanted_usage, format_type)) {
+             continue;
+         }
+-        LOG_DEBUG(Render_Vulkan,
+-                  "Emulating format={} with alternative format={} with usage={} and type={}",
+-                  wanted_format, alternative, wanted_usage, format_type);
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR quirk v4: emulating format={} with alternative format={} "
++                    "with usage={} and type={}",
++                    wanted_format, alternative, wanted_usage, format_type);
+         return alternative;
+     }
+ 
+diff --git a/src/video_core/vulkan_common/vulkan_device.h b/src/video_core/vulkan_common/vulkan_device.h
+index 8e1ed38..d0e1cfa 100644
+--- a/src/video_core/vulkan_common/vulkan_device.h
++++ b/src/video_core/vulkan_common/vulkan_device.h
+@@ -573,9 +573,16 @@ FN_MAX_LIMIT_LIST
+         return extensions.pipeline_executable_properties;
+     }
+ 
++    /// Returns true for Imagination PowerVR GPUs (Pixel Tensor).
++    bool IsPowerVR() const {
++        return properties.properties.vendorID == 0x1010;
++    }
++
+     /// Returns true if VK_KHR_swapchain_mutable_format is enabled.
+     bool IsKhrSwapchainMutableFormatEnabled() const {
+-        return extensions.swapchain_mutable_format;
++        // PowerVR stock driver corrupts live presentation with mutable-format
++        // swapchains (correct pause snapshot, speckled live frame).
++        return extensions.swapchain_mutable_format && !IsPowerVR();
+     }
+ 
+     /// Returns true if VK_KHR_shader_float_controls is enabled.
