@@ -1,6 +1,9 @@
-# Iterations v1-v22
+# Iterations v1–v30
 
-Base commit 40895a4a1eb4e494d1cf258e23b6272265e99cde. Each patch in `patches/` is cumulative vs base unless noted. Cache = Hades shader cache cleared before test where known/required.
+- **v1–v22:** base commit `40895a4a1eb4e494d1cf258e23b6272265e99cde`.
+- **v29–v30:** base commit `e6bedeeef9934bb639294124d77bb8c50a64b37e`.
+
+Each patch in `patches/` is cumulative vs its base commit unless marked `incremental`. Cache = Hades shader cache cleared before test where known/required.
 
 | Ver | Change / hypothesis | Test result |
 |---|---|---|
@@ -13,7 +16,7 @@ Base commit 40895a4a1eb4e494d1cf258e23b6272265e99cde. Each patch in `patches/` i
 | v7 | Present layer/capture format51→37, wrapped view remap safety. | Identical. 02275 zero. Buffer Reorder ON no change. |
 | v8 | EDS1 feature re-enabled on PowerVR (extension present, feature was cleared). First legal dynamic state. | Identical, validation 08971+02275 zero. Battle Cats clean. BCn patching ON no change. |
 | v9 | Converted BCn skip mutable-format/extended-usage/view-format list/storage, usage 7. | Identical, validation zero. |
-| v10 | Converted BCn VK_IMAGE_TILING_LINEAR. | Identical, tiling=linear logged. Anisotropy 1x/16x, bilinear, FXAA, SMAA no change. |
+| v10 | Converted BCn `VK_IMAGE_TILING_LINEAR`. | Identical, `tiling=linear` logged. Anisotropy 1x/16x, bilinear, FXAA, SMAA no change. *(Redundant after v30; revert candidate for v31.)* |
 | v11-diag | Draw trace first 400, BC7 bind trace first 200. No fix. | Art draw icount12 viewport 640x-360, stride40 attrs, sampler aniso1 max_lod0 levels1. |
 | v12-diag | BC7 CPU-decoded upload FNV-1a64 hash, shader dump request. | Hash stable, texture content consistent. Shader dumps obtained: implicit LOD only, no derivatives/fp16. |
 | v13 | Implicit LOD → ExplicitLod 0 fragment, PowerVR profile flag. | No change, cache cleared. |
@@ -25,6 +28,9 @@ Base commit 40895a4a1eb4e494d1cf258e23b6272265e99cde. Each patch in `patches/` i
 | v19 | Split indexed Triangles >3 into one vkCmdDrawIndexed(3) per triangle. | Not it. Primitive grouping ruled out. |
 | v20 | VS epilogue whole-vector Position store w=1. | No change. Partial component writes ruled out. |
 | v21-diag | Extra varying loc15 NDC xy/w + vertex parity as color, pipeline state dump. v20 reverted. | Bottom-right R≈G constant columns. Generic interpolation broken, not UV-specific. State: vp_scale 640,-360 swizzle 0x6420 depth/cull off. |
-| v22-diag | PowerVR never negative-height viewport, NDC viz identical, upside-down expected. | **Log received, screenshot verdict pending.** Smooth upside-down = negative-height culprit, fix positive height + VS y-flip. Same columns = exonerated, RenderDoc/bisect next. |
+| v22-diag | PowerVR never negative-height viewport, NDC viz identical, upside-down expected. | Negative-height viewport ruled out; moved to frame capture + minimal Vulkan repro. |
+| v23–v28 | External intermediate diagnostic/toggle builds (GPU profile toggles, quad subdivision, vertex normalize, gfxreconstruct capture layer, viewport0 normalization logging; rebased to `e6bedee`). Individual diffs not stored in this repo. | Capture analysis proved guest art texture & framebuffer were **clean** — smear was introduced by Eden's **host presentation composite draw** (`vulkan_present.vert`). Minimal repro confirmed the 128-byte push-constant block drops `vertices[3].tex_coord.y` under Eden's 37-ext/feature device bundle; padding SPIR-V block to 144 bytes or using a vertex buffer fixes it. |
+| v29 | Padded `WindowAdaptPass` pipeline layout push range & `vkCmdPushConstants` payload to 144 bytes (`PresentPushConstantsPadded`), leaving `vulkan_present.vert` at 128 bytes. | Battle Cats clean; **Hades still smeared**. |
+| v30 | Added `vulkan_present_padded.vert` with `vec4 pad;` inside the **SPIR-V** `PushConstants` block (144 bytes total) and bound it when padding is active. | **Hades smear FIXED** (59.7 FPS, clean logo/character/menu, no crash reported). **Battle Cats clean** (no regression). Active log verified on both games. |
 
-APK SHA256/sizes per version are in `readmes/README-v*.md`. APK binaries not in this packet.
+APK SHA-256 / sizes per version are recorded in `readmes/README-v*.md`. APK binaries are not committed to git.

@@ -1,0 +1,159 @@
+diff --git a/src/video_core/renderer_vulkan/present/layer.cpp b/src/video_core/renderer_vulkan/present/layer.cpp
+index 9f4aaf3..d13481b 100644
+--- a/src/video_core/renderer_vulkan/present/layer.cpp
++++ b/src/video_core/renderer_vulkan/present/layer.cpp
+@@ -42,11 +42,13 @@ std::size_t GetSizeInBytes(const Tegra::FramebufferConfig& framebuffer) {
+            static_cast<std::size_t>(framebuffer.height) * GetBytesPerPixel(framebuffer);
+ }
+ 
+-VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer) {
++VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer, bool is_powervr) {
+     switch (framebuffer.pixel_format) {
+     case Service::android::PixelFormat::Rgba8888:
+     case Service::android::PixelFormat::Rgbx8888:
+-        return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++        // PowerVR: A8B8G8R8 has no storage feature; raw images are created
++        // with STORAGE usage inherited by their views. R8G8B8A8 layout matches.
++        return is_powervr ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+     case Service::android::PixelFormat::Rgb565:
+         return VK_FORMAT_R5G6B5_UNORM_PACK16;
+     case Service::android::PixelFormat::Bgra8888:
+@@ -54,7 +56,7 @@ VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer) {
+     default:
+         UNIMPLEMENTED_MSG("Unknown framebuffer pixel format: {}",
+                           static_cast<u32>(framebuffer.pixel_format));
+-        return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++        return is_powervr ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+     }
+ }
+ 
+@@ -181,7 +183,7 @@ void Layer::CreateStagingBuffer(const Device& device, const Tegra::FramebufferCo
+ }
+ 
+ void Layer::CreateRawImages(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
+-    const auto format = GetFormat(framebuffer);
++    const auto format = GetFormat(framebuffer, device.UsePowerVRFormatCanonical());
+     resource_ticks.resize(image_count);
+     raw_images.resize(image_count);
+     raw_image_views.resize(image_count);
+diff --git a/src/video_core/renderer_vulkan/present/present_push_constants.h b/src/video_core/renderer_vulkan/present/present_push_constants.h
+index f1949e7..f031c9b 100644
+--- a/src/video_core/renderer_vulkan/present/present_push_constants.h
++++ b/src/video_core/renderer_vulkan/present/present_push_constants.h
+@@ -29,6 +29,17 @@ struct PresentPushConstants {
+     std::array<ScreenRectVertex, 4> vertices;
+ };
+ 
+-static_assert(sizeof(PresentPushConstants) <= 128, "Push constants are too large");
++static_assert(sizeof(PresentPushConstants) == 128, "Push constants are too large");
++
++// PowerVR workaround: the driver drops the last float of the 128-byte block
++// (vertices[3].tex_coord.y) under the Eden device extension/feature bundle,
++// collapsing the second composite triangle's UVs. Padding the push range and
++// the pushed data to 144 bytes fixes it (repro-verified). The shader block is
++// unchanged; the pad is never read.
++struct PresentPushConstantsPadded {
++    PresentPushConstants constants;
++    std::array<f32, 4> pad{};
++};
++static_assert(sizeof(PresentPushConstantsPadded) == 144);
+ 
+ } // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/present/util.cpp b/src/video_core/renderer_vulkan/present/util.cpp
+index 2ea7870..11b27e8 100644
+--- a/src/video_core/renderer_vulkan/present/util.cpp
++++ b/src/video_core/renderer_vulkan/present/util.cpp
+@@ -5,6 +5,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "common/assert.h"
++#include "common/logging.h"
+ #include <ranges>
+ #include <vulkan/vulkan_core.h>
+ #include "video_core/renderer_vulkan/present/util.h"
+@@ -179,6 +180,14 @@ void DownloadColorImage(vk::CommandBuffer& cmdbuf, VkImage image, VkBuffer buffe
+ }
+ 
+ vk::ImageView CreateWrappedImageView(const Device& device, vk::Image& image, VkFormat format) {
++    if (device.UsePowerVRFormatCanonical() && format == VK_FORMAT_A8B8G8R8_UNORM_PACK32) {
++        // Safety net: wrapped images carry STORAGE usage inherited by views,
++        // and A8B8G8R8 has no storage feature on PowerVR. Log any caller that
++        // still passes format 51 so it can be fixed at the source.
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR diag v12 wrapped view format51 remapped to R8G8B8A8");
++        format = VK_FORMAT_R8G8B8A8_UNORM;
++    }
+     return device.GetLogical().CreateImageView(VkImageViewCreateInfo{
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+         .pNext = nullptr,
+diff --git a/src/video_core/renderer_vulkan/present/window_adapt_pass.cpp b/src/video_core/renderer_vulkan/present/window_adapt_pass.cpp
+index 0cdd97b..a5213b3 100644
+--- a/src/video_core/renderer_vulkan/present/window_adapt_pass.cpp
++++ b/src/video_core/renderer_vulkan/present/window_adapt_pass.cpp
+@@ -232,10 +232,19 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
+         BeginRenderPass(cmdbuf, renderpass, host_framebuffer, render_area);
+         cmdbuf.ClearAttachments({clear_attachment}, {clear_rect});
+ 
++        const auto push = [this, &cmdbuf, graphics_pipeline_layout](
++                              const PresentPushConstants& constants) {
++            if (pad_push_constants) {
++                cmdbuf.PushConstants(graphics_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
++                                     PresentPushConstantsPadded{constants});
++            } else {
++                cmdbuf.PushConstants(graphics_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
++                                     constants);
++            }
++        };
+         for (size_t i = 0; i < layer_count; i++) {
+             cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipelines[i]);
+-            cmdbuf.PushConstants(graphics_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
+-                                 push_constants[i]);
++            push(push_constants[i]);
+             cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline_layout, 0,
+                                       descriptor_sets[i], {});
+             cmdbuf.Draw(4, 1, 0, 0);
+@@ -246,8 +255,7 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
+                 continue;
+             }
+             cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *overlay_pipeline);
+-            cmdbuf.PushConstants(graphics_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
+-                                 overlay_push[o]);
++            push(overlay_push[o]);
+             cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline_layout,
+                                       0, overlay_set[o], {});
+             cmdbuf.Draw(4, 1, 0, 0);
+@@ -271,10 +279,21 @@ void WindowAdaptPass::CreateDescriptorSetLayout(const Device& device) {
+ }
+ 
+ void WindowAdaptPass::CreatePipelineLayout(const Device& device) {
++    pad_push_constants = device.UsePowerVRSwapchainFix() &&
++                         device.GetMaxPushConstantsSize() >= sizeof(PresentPushConstantsPadded);
++    if (device.UsePowerVRSwapchainFix() && !pad_push_constants) {
++        LOG_WARNING(Render_Vulkan,
++                    "PowerVR present push pad unavailable: maxPushConstantsSize={}",
++                    device.GetMaxPushConstantsSize());
++    } else if (pad_push_constants) {
++        LOG_INFO(Render_Vulkan, "PowerVR present push constants padded to {} bytes",
++                 sizeof(PresentPushConstantsPadded));
++    }
+     const VkPushConstantRange range{
+         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+         .offset = 0,
+-        .size = sizeof(PresentPushConstants),
++        .size = static_cast<u32>(pad_push_constants ? sizeof(PresentPushConstantsPadded)
++                                                    : sizeof(PresentPushConstants)),
+     };
+ 
+     pipeline_layout = device.GetLogical().CreatePipelineLayout(VkPipelineLayoutCreateInfo{
+diff --git a/src/video_core/renderer_vulkan/present/window_adapt_pass.h b/src/video_core/renderer_vulkan/present/window_adapt_pass.h
+index ec9004d..1748afe 100644
+--- a/src/video_core/renderer_vulkan/present/window_adapt_pass.h
++++ b/src/video_core/renderer_vulkan/present/window_adapt_pass.h
+@@ -54,6 +54,7 @@ private:
+     void CreatePipelines(const Device& device);
+ 
+     MemoryAllocator& memory_allocator;
++    bool pad_push_constants{};
+ 
+     vk::DescriptorSetLayout descriptor_set_layout;
+     vk::PipelineLayout pipeline_layout;
