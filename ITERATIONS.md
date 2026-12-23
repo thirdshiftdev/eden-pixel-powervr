@@ -1,7 +1,7 @@
-# Iterations v1–v30
+# Iterations v1–v31
 
 - **v1–v22:** base commit `40895a4a1eb4e494d1cf258e23b6272265e99cde`.
-- **v29–v30:** base commit `e6bedeeef9934bb639294124d77bb8c50a64b37e`.
+- **v29–v31:** base commit `e6bedeeef9934bb639294124d77bb8c50a64b37e`.
 
 Each patch in `patches/` is cumulative vs its base commit unless marked `incremental`. Cache = Hades shader cache cleared before test where known/required.
 
@@ -32,5 +32,6 @@ Each patch in `patches/` is cumulative vs its base commit unless marked `increme
 | v23–v28 | External intermediate diagnostic/toggle builds (GPU profile toggles, quad subdivision, vertex normalize, gfxreconstruct capture layer, viewport0 normalization logging; rebased to `e6bedee`). Individual diffs not stored in this repo. | Capture analysis proved guest art texture & framebuffer were **clean** — smear was introduced by Eden's **host presentation composite draw** (`vulkan_present.vert`). Minimal repro confirmed the 128-byte push-constant block drops `vertices[3].tex_coord.y` under Eden's 37-ext/feature device bundle; padding SPIR-V block to 144 bytes or using a vertex buffer fixes it. |
 | v29 | Padded `WindowAdaptPass` pipeline layout push range & `vkCmdPushConstants` payload to 144 bytes (`PresentPushConstantsPadded`), leaving `vulkan_present.vert` at 128 bytes. | Battle Cats clean; **Hades still smeared**. |
 | v30 | Added `vulkan_present_padded.vert` with `vec4 pad;` inside the **SPIR-V** `PushConstants` block (144 bytes total) and bound it when padding is active. | **Hades smear FIXED** (59.7 FPS, clean logo/character/menu, no crash reported). **Battle Cats clean** (no regression). Active log verified on both games. |
+| v31 | Clean build: stripped all `v12`–`v27` diagnostics, `bc7hash` CPU hashing, 5 dead UI toggles, and reverted `v10` `VK_IMAGE_TILING_LINEAR` + `v9` mutable-format skip back to `OPTIMAL` tiling on converted BCn textures (keeps the 4 verified fixes only; 98 KB → 40 KB diff). | **Built (`versionCode=34645816`), pending phone test** (Hades smear check + stutter comparison + Battle Cats regression). |
 
 APK SHA-256 / sizes per version are recorded in `readmes/README-v*.md`. APK binaries are not committed to git.

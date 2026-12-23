@@ -105,6 +105,6 @@ cd src/android && ./gradlew assembleMainlineRelWithDebInfo --no-daemon
 
 ## Roadmap
 
-- **`v31` (clean build):** Strip `v12`–`v27` diagnostic logging / `bc7hash` CPU hashing and revert `VK_IMAGE_TILING_LINEAR` back to `OPTIMAL` on converted BCn textures to reduce stutters and produce an upstreamable minimal diff.
+- **`v31` (clean build — built, pending phone test):** Stripped `v12`–`v27` diagnostic logging, `bc7hash` CPU hashing, 5 dead UI toggles, and reverted `VK_IMAGE_TILING_LINEAR` + mutable-format skip back to `OPTIMAL` on converted BCn textures (`98 KB → 40 KB`). See [`patches/powervr-patch-v31.diff`](patches/powervr-patch-v31.diff) and [`readmes/README-v31.md`](readmes/README-v31.md).
 - **Optional:** Pad `present_area.frag` (or switch `WindowAdaptPass` to a vertex buffer) so the Area scaling filter is also immune.
 - **Regression check:** Keep testing Battle Cats Unite! alongside Hades on every new build.
