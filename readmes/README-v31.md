@@ -1,4 +1,4 @@
-# Eden PowerVR v31 — Clean build (pending phone test)
+# Eden PowerVR v31 — Clean build (**VERIFIED ON DEVICE**)
 
 Base: upstream Eden `e6bedeeef9934bb639294124d77bb8c50a64b37e`.
 
@@ -34,13 +34,10 @@ Removed all superseded diagnostic code and the leftover `v10` tiling workaround,
   - `PowerVR quirk: EDS1 feature re-enabled`
 - Confirmed absent: `PowerVR diag v12`, `bc7hash`, `v18 vtxdump`, `v21 state`, `tiling=linear`, `VK_LAYER_LUNARG_gfxreconstruct`, `v27 viewport0`.
 
-## Test protocol (pending on Pixel 11 Pro XL)
+## Phone test result (Pixel 11 Pro XL)
 
-1. Install `eden-powervr-v31-e6bedee.apk` over `v30`.
-2. **Hades:** launch to title + short gameplay check — confirm diagonal/vertical smear stays gone with `OPTIMAL` BCn tiling, and compare load/transition stutters vs `v30`.
-3. **The Battle Cats Unite!:** regression check — confirm clean live presentation and playable round.
-4. For lowest stutter, also turn off `Miscellaneous.flush_line`, `Debugging.gpu_log_shader_dumps`, and `Renderer.debug`, and set `Debugging.gpu_log_level` off/minimal.
-5. Check `eden_log.txt` for `PowerVR present push pad active: range=144 maxPushConstantsSize=256 shader=vulkan_present_padded.vert` (at `Info` level).
+- **Hades gameplay:** **clean at 59.9 FPS** — zero diagonal smear even with `VK_IMAGE_TILING_OPTIMAL` restored on converted BCn textures (minor occasional micro-stutter noted; enabling Asynchronous Shaders and turning off logging helps).
+- **The Battle Cats Unite!:** regression check **cleared** on `v31`.
 
 ## Patch
 
