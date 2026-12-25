@@ -2,7 +2,7 @@
 
 Unofficial PowerVR compatibility patches for running the [Eden](https://eden-emu.dev/) Switch emulator on Google Pixel (Tensor / PowerVR) devices.
 
-> **Disclaimer:** Not an official Eden release. `v31` is the clean, verified build containing only the four required PowerVR fixes (no diagnostic logging or `LINEAR` tiling overrides). No Nintendo keys, firmware, games, saves, game-art screenshots, or personal data are included in this repo.
+> **Disclaimer:** Not an official Eden release. `v32` is the latest clean, verified build based on upstream Eden `8bc56280e7` (Dec 22, 2026) containing only the four toggle-free `IsPowerVR()` upstream PR patches (13 files, +216/−33, 27 KB). No Nintendo keys, firmware, games, saves, game-art screenshots, or personal data are included in this repo.
 
 ---
 
@@ -12,10 +12,10 @@ Unofficial PowerVR compatibility patches for running the [Eden](https://eden-emu
 |---|---|
 | **Device tested** | Google Pixel 11 Pro XL (`Tensor G6`, 12 GB RAM) |
 | **GPU / Driver** | PowerVR C-Series `CXTP-48-1536 MC1` (`0x1010:0x70061042`), Vulkan driver `1.677.310` (`26.1@6967606`), API `1.4.344`, Android API 37 |
-| **Base Eden commit** | `e6bedeeef9934bb639294124d77bb8c50a64b37e` (`v1`–`v22` used `40895a4a`) |
-| **The Battle Cats Unite!** | **Working** — live swapchain speckling fixed in `v1`; cleared in `v31` |
-| **Hades** | **Working** — title screen & gameplay clean in `v31` at **59.9 FPS** (`OPTIMAL` BCn tiling, zero smear; minor micro-stutter noted) |
-| **Latest verified patch** | [`patches/powervr-patch-v31.diff`](patches/powervr-patch-v31.diff) (clean, 40 KB vs `e6bedee`) |
+| **Base Eden commit** | `8bc56280e7287cc887479d5a2821858e279c67d8` (`v29`–`v31` used `e6bedee`, `v1`–`v22` used `40895a4a`) |
+| **The Battle Cats Unite!** | **Working** — live swapchain speckling fixed in `v1`; cleared in `v31` / `v32` |
+| **Hades** | **Working** — title screen & gameplay clean (`59.9 FPS` in `v31`, `OPTIMAL` BCn tiling, zero smear); `v32` confirmed working |
+| **Latest verified patch** | [`patches/powervr-patch-v32.diff`](patches/powervr-patch-v32.diff) (pure upstream, 27 KB vs `8bc56280e7`) |
 
 ---
 
@@ -82,7 +82,7 @@ Only four fixes are actually required going forward. The rest in `v30` is diagno
 ├── ANTIGRAVITY_PROMPT.md                  # Historical handoff prompt (v22 era)
 ├── upstream-prs/                          # 4 clean toggle-free patches rebased onto 8bc56280e7
 ├── patches/
-│   ├── powervr-patch-v32.diff             # Cumulative pure-upstream patch vs 8bc56280e7 (27 KB, pending test)
+│   ├── powervr-patch-v32.diff             # Cumulative pure-upstream patch vs 8bc56280e7 (verified, 27 KB)
 │   ├── powervr-patch-v31.diff             # Clean cumulative patch vs e6bedee (verified, 40 KB)
 │   ├── powervr-patch-v30.diff             # First working proof-of-work vs e6bedee (with diagnostics)
 │   ├── powervr-patch-v30-incremental.diff # Minimal v29 → v30 shader-padding diff
@@ -90,7 +90,7 @@ Only four fixes are actually required going forward. The rest in `v30` is diagno
 │   ├── powervr-patch-v29-incremental.diff # v28 → v29 diff
 │   └── v01-powervr-patch.diff … v22       # Historical diffs vs 40895a4a
 └── readmes/
-    ├── README-v32.md                      # v32 upstream-rebased build (pending phone test)
+    ├── README-v32.md                      # v32 upstream-rebased build, SHA-256 & verification notes
     ├── README-v31.md                      # v31 clean build, SHA-256 & verification notes
     ├── README-v30.md                      # v30 proof-of-work notes
     ├── README-v29.md                      # v29 notes (incomplete fix)
@@ -100,11 +100,7 @@ Only four fixes are actually required going forward. The rest in `v30` is diagno
 ## Applying & Building
 
 ```bash
-# Latest clean verified build (v31 on e6bedee)
-git checkout e6bedeeef9934bb639294124d77bb8c50a64b37e
-git apply /path/to/eden-pixel-powervr/patches/powervr-patch-v31.diff
-
-# Or latest upstream-rebased build (v32, toggle-free PR series on 8bc56280e7 — pending device test)
+# Latest verified build (v32, toggle-free upstream PR series on 8bc56280e7)
 git checkout 8bc56280e7287cc887479d5a2821858e279c67d8
 git am /path/to/eden-pixel-powervr/upstream-prs/000*.patch
 
@@ -112,10 +108,11 @@ git am /path/to/eden-pixel-powervr/upstream-prs/000*.patch
 cd src/android && ./gradlew assembleMainlineRelWithDebInfo --no-daemon
 ```
 
-> APKs (~52 MB, `arm64-v8a`, package `dev.eden.eden_emulator.relWithDebInfo`) are excluded by `.gitignore`. `v31` SHA-256: `7f84f8bc74c9a7e8f1ebdd305d89e48ede125470c5b4eb2f20143be3072c75c4` · `v32` SHA-256: `36f108faa2d189eceea8987168ef2f1b631bcc18ecf223981817d36c6a7c5e70`.
+> APKs (~52 MB, `arm64-v8a`, package `dev.eden.eden_emulator.relWithDebInfo`) are excluded by `.gitignore`. `v32` SHA-256: `36f108faa2d189eceea8987168ef2f1b631bcc18ecf223981817d36c6a7c5e70` · `v31` SHA-256: `7f84f8bc74c9a7e8f1ebdd305d89e48ede125470c5b4eb2f20143be3072c75c4`.
 
 ## Roadmap
 
-- **Test `v32` (`8bc56280e7`):** Run Hades + Battle Cats Unite! on Pixel 11 Pro XL (plus optional Samsung Adreno/Xclipse smoke test), then open the 4 PRs from [`upstream-prs/`](upstream-prs/UPSTREAM_PRS.md).
+- **Upstream PRs:** Open the 4 verified patches from [`upstream-prs/`](upstream-prs/UPSTREAM_PRS.md) against upstream Eden (`#398` / `#561` + `VUID-08971` + padded present shader).
+- **Optional Samsung check:** Smoke-test `v32` on a non-PowerVR device (Adreno/Xclipse) to confirm PowerVR quirks stay inactive.
 - **Optional:** Pad `present_area.frag` (or switch `WindowAdaptPass` to a vertex buffer) so the Area scaling filter is also immune.
 - **Regression check:** Keep testing Battle Cats Unite! alongside Hades on every new build.

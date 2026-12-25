@@ -1,4 +1,4 @@
-# Eden PowerVR v32 — Pure upstream patch series on `8bc56280e7` (pending phone test)
+# Eden PowerVR v32 — Pure upstream patch series on `8bc56280e7` (**VERIFIED ON DEVICE**)
 
 Base: upstream Eden `8bc56280e7287cc887479d5a2821858e279c67d8` (Dec 22, 2026 — 19 commits ahead of `e6bedeeef9`, including C++20 Named Modules ports, occlusion-query order fix `#4736`, Android drawer fix `#4926`, and translations).
 
@@ -25,10 +25,10 @@ Base: upstream Eden `8bc56280e7287cc887479d5a2821858e279c67d8` (Dec 22, 2026 —
   - `PowerVR quirk: EDS1 feature re-enabled`
 - Confirmed absent: all `v12`–`v27` diagnostic strings, `tiling=linear`, `VK_LAYER_LUNARG_gfxreconstruct`, and all `gpu_profile_*` toggle keys.
 
-## Test protocol (pending)
+## Phone test result (Pixel 11 Pro XL)
 
-1. **Pixel 11 Pro XL:** install over `v31`; verify **Hades** title + gameplay (clean, no smear) and **The Battle Cats Unite!** regression check.
-2. **Optional Samsung regression test:** install on Samsung Galaxy (Adreno/Xclipse) to confirm PowerVR quirks stay inactive and rendering matches stock Eden.
+- **Confirmed working** on Pixel 11 Pro XL — pure toggle-free `IsPowerVR()` upstream patch series (`0001`–`0004`) verified on top of upstream Eden `8bc56280e7` (Dec 22, 2026).
+- Optional Samsung Galaxy (non-PowerVR) regression check not yet run.
 
 ## Patches
 
