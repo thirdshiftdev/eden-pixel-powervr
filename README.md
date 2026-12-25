@@ -3,6 +3,8 @@
 Unofficial PowerVR compatibility patches for running the [Eden](https://eden-emu.dev/) Switch emulator on Google Pixel (Tensor / PowerVR) devices.
 
 > **Disclaimer:** Not an official Eden release. `v32` is the latest clean, verified build based on upstream Eden `8bc56280e7` (Dec 22, 2026) containing only the four toggle-free `IsPowerVR()` upstream PR patches (13 files, +216/−33, 27 KB). No Nintendo keys, firmware, games, saves, game-art screenshots, or personal data are included in this repo.
+>
+> **Scope:** Tested and targeted at **Google Pixel Tensor / modern PowerVR (Vulkan 1.4+)** devices only. Older Vulkan 1.1 PowerVR GPUs (such as `BXM-8-256` / `MT6855`) lack multiple core Vulkan features required by Eden and are out of scope for this repo.
 
 ---
 
