@@ -1,7 +1,8 @@
-# Iterations v1–v31
+# Iterations v1–v32
 
 - **v1–v22:** base commit `40895a4a1eb4e494d1cf258e23b6272265e99cde`.
 - **v29–v31:** base commit `e6bedeeef9934bb639294124d77bb8c50a64b37e`.
+- **v32:** base commit `8bc56280e7287cc887479d5a2821858e279c67d8` (Dec 22, 2026).
 
 Each patch in `patches/` is cumulative vs its base commit unless marked `incremental`. Cache = Hades shader cache cleared before test where known/required.
 
@@ -33,5 +34,6 @@ Each patch in `patches/` is cumulative vs its base commit unless marked `increme
 | v29 | Padded `WindowAdaptPass` pipeline layout push range & `vkCmdPushConstants` payload to 144 bytes (`PresentPushConstantsPadded`), leaving `vulkan_present.vert` at 128 bytes. | Battle Cats clean; **Hades still smeared**. |
 | v30 | Added `vulkan_present_padded.vert` with `vec4 pad;` inside the **SPIR-V** `PushConstants` block (144 bytes total) and bound it when padding is active. | **Hades smear FIXED** (59.7 FPS, clean logo/character/menu, no crash reported). **Battle Cats clean** (no regression). Active log verified on both games. |
 | v31 | Clean build: stripped all `v12`–`v27` diagnostics, `bc7hash` CPU hashing, 5 dead UI toggles, and reverted `v10` `VK_IMAGE_TILING_LINEAR` + `v9` mutable-format skip back to `OPTIMAL` tiling on converted BCn textures (keeps the 4 verified fixes only; 98 KB → 40 KB diff). | **Verified clean on device** (`versionCode=34645816`): Hades gameplay clean at **59.9 FPS** (no smear with `OPTIMAL` BCn tiling, minor micro-stutter noted); Battle Cats regression cleared. |
+| v32 | Rebased onto latest upstream `master` (`8bc56280e7`, Dec 22, 2026) using only the 4 toggle-free upstream PR patches (`13 files, +216/−33`, 27 KB; no `settings.h` or Android UI changes). | **Built (`versionCode=34662305`), pending phone test** (Pixel 11 Pro XL Hades + Battle Cats; optional Samsung non-PowerVR regression check). |
 
 APK SHA-256 / sizes per version are recorded in `readmes/README-v*.md`. APK binaries are not committed to git.

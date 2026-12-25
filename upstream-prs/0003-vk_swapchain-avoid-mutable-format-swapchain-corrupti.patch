@@ -1,4 +1,4 @@
-From 93836c4ab241da0d1afce56b0f97f9041caebe09 Mon Sep 17 00:00:00 2001
+From 9e95cb826caee7b5a4c3b5ea5d19a95f94f512c5 Mon Sep 17 00:00:00 2001
 From: thirdshiftdev <318898574+thirdshiftdev@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 01:03:25 +0000
 Subject: [PATCH 3/4] vk_swapchain: avoid mutable-format swapchain corruption
@@ -10,7 +10,7 @@ Subject: [PATCH 3/4] vk_swapchain: avoid mutable-format swapchain corruption
  2 files changed, 27 insertions(+), 12 deletions(-)
 
 diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
-index 3606ce6..1f511e4 100644
+index effdb7a..e200e89 100644
 --- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
 +++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
 @@ -27,22 +27,26 @@ namespace Vulkan {
@@ -90,10 +90,10 @@ index 3606ce6..1f511e4 100644
  }
  
 diff --git a/src/video_core/vulkan_common/vulkan_device.h b/src/video_core/vulkan_common/vulkan_device.h
-index b015782..f2eac26 100644
+index 56ab9b8..38ca944 100644
 --- a/src/video_core/vulkan_common/vulkan_device.h
 +++ b/src/video_core/vulkan_common/vulkan_device.h
-@@ -580,7 +580,9 @@ FN_MAX_LIMIT_LIST
+@@ -581,7 +581,9 @@ FN_MAX_LIMIT_LIST
  
      /// Returns true if VK_KHR_swapchain_mutable_format is enabled.
      bool IsKhrSwapchainMutableFormatEnabled() const {

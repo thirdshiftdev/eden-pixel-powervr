@@ -1,6 +1,6 @@
-From 6d5d8fc9691de39f8e5d46ca82153a89ec90754e Mon Sep 17 00:00:00 2001
+From 0b0251e088ca7f9d66a92531bf87482b32240d18 Mon Sep 17 00:00:00 2001
 From: thirdshiftdev <318898574+thirdshiftdev@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 01:03:25 +0000
+Date: Thu, 24 Dec 2026 01:11:56 +0000
 Subject: [PATCH 4/4] present: pad WindowAdaptPass push constants to 144 bytes
  on PowerVR
 
@@ -73,10 +73,10 @@ index 0000000..6191376
 +    frag_tex_coord = vertex.tex_coord;
 +}
 diff --git a/src/video_core/renderer_vulkan/present/present_push_constants.h b/src/video_core/renderer_vulkan/present/present_push_constants.h
-index f1949e7..994887f 100644
+index 09a91b1..52d9521 100644
 --- a/src/video_core/renderer_vulkan/present/present_push_constants.h
 +++ b/src/video_core/renderer_vulkan/present/present_push_constants.h
-@@ -29,6 +29,17 @@ struct PresentPushConstants {
+@@ -32,6 +32,17 @@ struct PresentPushConstants {
      std::array<ScreenRectVertex, 4> vertices;
  };
  
@@ -96,18 +96,18 @@ index f1949e7..994887f 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/present/window_adapt_pass.cpp b/src/video_core/renderer_vulkan/present/window_adapt_pass.cpp
-index 0cdd97b..9c9bfa5 100644
+index 122b86e..e991130 100644
 --- a/src/video_core/renderer_vulkan/present/window_adapt_pass.cpp
 +++ b/src/video_core/renderer_vulkan/present/window_adapt_pass.cpp
-@@ -7,6 +7,7 @@
- #include "common/frontend/framebuffer_layout.h"
+@@ -9,6 +9,7 @@
+ 
  #include "video_core/framebuffer_config.h"
  #include "video_core/host_shaders/vulkan_present_frag_spv.h"
 +#include "video_core/host_shaders/vulkan_present_padded_vert_spv.h"
  #include "video_core/host_shaders/vulkan_present_vert_spv.h"
  #include "video_core/renderer_vulkan/present/layer.h"
  #include "video_core/renderer_vulkan/present/present_push_constants.h"
-@@ -232,10 +233,19 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
+@@ -235,10 +236,19 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
          BeginRenderPass(cmdbuf, renderpass, host_framebuffer, render_area);
          cmdbuf.ClearAttachments({clear_attachment}, {clear_rect});
  
@@ -129,7 +129,7 @@ index 0cdd97b..9c9bfa5 100644
              cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline_layout, 0,
                                        descriptor_sets[i], {});
              cmdbuf.Draw(4, 1, 0, 0);
-@@ -246,8 +256,7 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
+@@ -249,8 +259,7 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
                  continue;
              }
              cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *overlay_pipeline);
@@ -139,7 +139,7 @@ index 0cdd97b..9c9bfa5 100644
              cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline_layout,
                                        0, overlay_set[o], {});
              cmdbuf.Draw(4, 1, 0, 0);
-@@ -271,10 +280,23 @@ void WindowAdaptPass::CreateDescriptorSetLayout(const Device& device) {
+@@ -274,10 +283,23 @@ void WindowAdaptPass::CreateDescriptorSetLayout(const Device& device) {
  }
  
  void WindowAdaptPass::CreatePipelineLayout(const Device& device) {
@@ -164,7 +164,7 @@ index 0cdd97b..9c9bfa5 100644
      };
  
      pipeline_layout = device.GetLogical().CreatePipelineLayout(VkPipelineLayoutCreateInfo{
-@@ -289,7 +311,11 @@ void WindowAdaptPass::CreatePipelineLayout(const Device& device) {
+@@ -292,7 +314,11 @@ void WindowAdaptPass::CreatePipelineLayout(const Device& device) {
  }
  
  void WindowAdaptPass::CreateVertexShader(const Device& device) {
@@ -178,10 +178,10 @@ index 0cdd97b..9c9bfa5 100644
  
  void WindowAdaptPass::CreateRenderPass(const Device& device, VkFormat frame_format) {
 diff --git a/src/video_core/renderer_vulkan/present/window_adapt_pass.h b/src/video_core/renderer_vulkan/present/window_adapt_pass.h
-index ec9004d..1748afe 100644
+index 6ab9420..045af7d 100644
 --- a/src/video_core/renderer_vulkan/present/window_adapt_pass.h
 +++ b/src/video_core/renderer_vulkan/present/window_adapt_pass.h
-@@ -54,6 +54,7 @@ private:
+@@ -51,6 +51,7 @@ private:
      void CreatePipelines(const Device& device);
  
      MemoryAllocator& memory_allocator;

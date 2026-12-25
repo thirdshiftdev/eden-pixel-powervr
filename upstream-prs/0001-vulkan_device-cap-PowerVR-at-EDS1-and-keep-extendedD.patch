@@ -1,4 +1,4 @@
-From 06b2534e6cceef802e460e7f7b262748c9325381 Mon Sep 17 00:00:00 2001
+From db04d4450f00b7fe92d86ec409919f95a167adf6 Mon Sep 17 00:00:00 2001
 From: thirdshiftdev <318898574+thirdshiftdev@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 01:03:24 +0000
 Subject: [PATCH 1/4] vulkan_device: cap PowerVR at EDS1 and keep
@@ -10,10 +10,10 @@ Subject: [PATCH 1/4] vulkan_device: cap PowerVR at EDS1 and keep
  2 files changed, 17 insertions(+), 1 deletion(-)
 
 diff --git a/src/video_core/vulkan_common/vulkan_device.cpp b/src/video_core/vulkan_common/vulkan_device.cpp
-index 4897232..b60f006 100644
+index a2e3948..e4e743b 100644
 --- a/src/video_core/vulkan_common/vulkan_device.cpp
 +++ b/src/video_core/vulkan_common/vulkan_device.cpp
-@@ -469,6 +469,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+@@ -468,6 +468,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
      const bool is_mvk = driver_id == VK_DRIVER_ID_MOLTENVK;
      const bool is_qualcomm = driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
      const bool is_turnip = driver_id == VK_DRIVER_ID_MESA_TURNIP;
@@ -21,7 +21,7 @@ index 4897232..b60f006 100644
  
      if (!is_suitable)
          LOG_WARNING(Render_Vulkan, "Unsuitable driver - continuing anyways");
-@@ -661,7 +662,10 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+@@ -660,7 +661,10 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
          properties.properties.limits.maxVertexInputBindings = 32;
      }
  
@@ -33,7 +33,7 @@ index 4897232..b60f006 100644
      switch (dyna_state) {
      case Settings::ExtendedDynamicState::Disabled:
          // Level 0: Disable all extended dynamic state extensions
-@@ -676,6 +680,13 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+@@ -675,6 +679,13 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
          break;
      case Settings::ExtendedDynamicState::EDS1:
          // Level 1: Enable EDS1, disable EDS2 and EDS3
@@ -48,10 +48,10 @@ index 4897232..b60f006 100644
                                VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
          RemoveExtensionFeature(extensions.extended_dynamic_state3, features.extended_dynamic_state3,
 diff --git a/src/video_core/vulkan_common/vulkan_device.h b/src/video_core/vulkan_common/vulkan_device.h
-index 8e1ed38..b015782 100644
+index 53cd1ab..56ab9b8 100644
 --- a/src/video_core/vulkan_common/vulkan_device.h
 +++ b/src/video_core/vulkan_common/vulkan_device.h
-@@ -573,6 +573,11 @@ FN_MAX_LIMIT_LIST
+@@ -574,6 +574,11 @@ FN_MAX_LIMIT_LIST
          return extensions.pipeline_executable_properties;
      }
  

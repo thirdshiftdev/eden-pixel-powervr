@@ -1,4 +1,4 @@
-From 7c5683c1fa16949a7441599dafeb8200242fe015 Mon Sep 17 00:00:00 2001
+From 8b001fa9d575823e8867f5a133bfc8d6166093e7 Mon Sep 17 00:00:00 2001
 From: thirdshiftdev <318898574+thirdshiftdev@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 01:03:25 +0000
 Subject: [PATCH 2/4] renderer_vulkan: map unsupported A8B8G8R8 formats to
@@ -14,10 +14,10 @@ Subject: [PATCH 2/4] renderer_vulkan: map unsupported A8B8G8R8 formats to
  6 files changed, 85 insertions(+), 13 deletions(-)
 
 diff --git a/src/video_core/renderer_vulkan/maxwell_to_vk.cpp b/src/video_core/renderer_vulkan/maxwell_to_vk.cpp
-index 6c18ade..0563e10 100644
+index 7ec92ea..8690b73 100644
 --- a/src/video_core/renderer_vulkan/maxwell_to_vk.cpp
 +++ b/src/video_core/renderer_vulkan/maxwell_to_vk.cpp
-@@ -315,6 +315,19 @@ FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with
+@@ -316,6 +316,19 @@ FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with
          }
          break;
      }
@@ -38,10 +38,10 @@ index 6c18ade..0563e10 100644
  }
  
 diff --git a/src/video_core/renderer_vulkan/present/layer.cpp b/src/video_core/renderer_vulkan/present/layer.cpp
-index 9f4aaf3..b0d021d 100644
+index 7c56518..6ce6bc5 100644
 --- a/src/video_core/renderer_vulkan/present/layer.cpp
 +++ b/src/video_core/renderer_vulkan/present/layer.cpp
-@@ -42,11 +42,13 @@ std::size_t GetSizeInBytes(const Tegra::FramebufferConfig& framebuffer) {
+@@ -43,11 +43,13 @@ std::size_t GetSizeInBytes(const Tegra::FramebufferConfig& framebuffer) {
             static_cast<std::size_t>(framebuffer.height) * GetBytesPerPixel(framebuffer);
  }
  
@@ -57,7 +57,7 @@ index 9f4aaf3..b0d021d 100644
      case Service::android::PixelFormat::Rgb565:
          return VK_FORMAT_R5G6B5_UNORM_PACK16;
      case Service::android::PixelFormat::Bgra8888:
-@@ -54,7 +56,7 @@ VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer) {
+@@ -55,7 +57,7 @@ VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer) {
      default:
          UNIMPLEMENTED_MSG("Unknown framebuffer pixel format: {}",
                            static_cast<u32>(framebuffer.pixel_format));
@@ -66,7 +66,7 @@ index 9f4aaf3..b0d021d 100644
      }
  }
  
-@@ -181,7 +183,7 @@ void Layer::CreateStagingBuffer(const Device& device, const Tegra::FramebufferCo
+@@ -182,7 +184,7 @@ void Layer::CreateStagingBuffer(const Device& device, const Tegra::FramebufferCo
  }
  
  void Layer::CreateRawImages(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
@@ -102,10 +102,10 @@ index 2ea7870..fb34f3d 100644
          .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
          .pNext = nullptr,
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
-index 57b2048..42f376e 100644
+index 9426b04..1c95c00 100644
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
-@@ -74,7 +74,11 @@ constexpr VkExtent3D CaptureImageExtent{
+@@ -76,7 +76,11 @@ constexpr VkExtent3D CaptureImageExtent{
      .depth = VideoCore::Capture::LinearDepth,
  };
  
@@ -118,7 +118,7 @@ index 57b2048..42f376e 100644
  
  std::string GetReadableVersion(u32 version) {
      return std::format("{}.{}.{}", VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version),
-@@ -363,15 +367,15 @@ void RendererVulkan::RenderAppletCaptureLayer(
+@@ -365,15 +369,15 @@ void RendererVulkan::RenderAppletCaptureLayer(
          return;
  
      if (!applet_frame.image) {
@@ -139,10 +139,10 @@ index 57b2048..42f376e 100644
      scheduler.InvalidateState();
  }
 diff --git a/src/video_core/renderer_vulkan/vk_texture_cache.cpp b/src/video_core/renderer_vulkan/vk_texture_cache.cpp
-index 8ad369f..d2703e5 100644
+index 759a68c..489e5df 100644
 --- a/src/video_core/renderer_vulkan/vk_texture_cache.cpp
 +++ b/src/video_core/renderer_vulkan/vk_texture_cache.cpp
-@@ -971,7 +971,7 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
+@@ -973,7 +973,7 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
      for (size_t index_a = 0; index_a < VideoCore::Surface::MaxPixelFormat; index_a++) {
          const auto image_format = static_cast<PixelFormat>(index_a);
          if (IsPixelFormatASTC(image_format) && !device.IsOptimalAstcSupported()) {
@@ -151,7 +151,7 @@ index 8ad369f..d2703e5 100644
          }
          for (size_t index_b = 0; index_b < VideoCore::Surface::MaxPixelFormat; index_b++) {
              const auto view_format = static_cast<PixelFormat>(index_b);
-@@ -1982,7 +1982,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
+@@ -1984,7 +1984,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
      storage_image_views.resize(info.resources.levels);
      if (WillUseAcceleratedAstcDecode(runtime->device, info)) {
          const auto& device = runtime->device.GetLogical();
@@ -160,7 +160,7 @@ index 8ad369f..d2703e5 100644
          for (s32 level = 0; level < info.resources.levels; ++level) {
              storage_image_views[level] =
                  MakeStorageView(device, level, *original_image, storage_format);
-@@ -2424,7 +2424,7 @@ VkImageView Image::StorageImageView(s32 level) noexcept {
+@@ -2426,7 +2426,7 @@ VkImageView Image::StorageImageView(s32 level) noexcept {
          auto format_info =
              MaxwellToVK::SurfaceFormat(runtime->device, FormatType::Optimal, true, info.format);
          if (WillUseAcceleratedAstcDecode(runtime->device, info)) {
@@ -169,7 +169,7 @@ index 8ad369f..d2703e5 100644
          }
          view = MakeStorageView(runtime->device.GetLogical(), level, *(this->*current_image),
                                 format_info.format);
-@@ -2731,7 +2731,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::NullImageV
+@@ -2733,7 +2733,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::NullImageV
      null_image = MakeImage(*device, runtime.memory_allocator, info, {});
      image_handle = *null_image;
      for (u32 i = 0; i < Shader::NUM_TEXTURE_TYPES; i++) {
@@ -179,10 +179,10 @@ index 8ad369f..d2703e5 100644
  }
  
 diff --git a/src/video_core/vulkan_common/vulkan_device.cpp b/src/video_core/vulkan_common/vulkan_device.cpp
-index b60f006..c909a5c 100644
+index e4e743b..14ab353 100644
 --- a/src/video_core/vulkan_common/vulkan_device.cpp
 +++ b/src/video_core/vulkan_common/vulkan_device.cpp
-@@ -106,6 +106,33 @@ constexpr std::array B10G11R11_UFLOAT_PACK32{
+@@ -105,6 +105,33 @@ constexpr std::array B10G11R11_UFLOAT_PACK32{
      VK_FORMAT_UNDEFINED,
  };
  
@@ -216,7 +216,7 @@ index b60f006..c909a5c 100644
  } // namespace Alternatives
  
  template <typename T>
-@@ -140,6 +167,16 @@ constexpr const VkFormat* GetFormatAlternatives(VkFormat format) {
+@@ -139,6 +166,16 @@ constexpr const VkFormat* GetFormatAlternatives(VkFormat format) {
          return Alternatives::VK_FORMAT_A4B4G4R4_UNORM_PACK16.data();
      case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
          return Alternatives::B10G11R11_UFLOAT_PACK32.data();
@@ -233,7 +233,7 @@ index b60f006..c909a5c 100644
      default:
          return nullptr;
      }
-@@ -888,6 +925,14 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
+@@ -887,6 +924,14 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
  
      std::size_t i = 0;
      for (VkFormat alternative = *alternatives; alternative; alternative = alternatives[++i]) {

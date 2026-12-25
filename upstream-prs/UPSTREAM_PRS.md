@@ -1,13 +1,13 @@
 # Upstream PR Series (PowerVR / Pixel Tensor)
 
-Four clean, toggle-free patches split from `v31`, generated with `git format-patch` against Eden commit `e6bedeeef9934bb639294124d77bb8c50a64b37e`.
+Four clean, toggle-free patches split from `v31` and rebased onto Eden commit `8bc56280e7287cc887479d5a2821858e279c67d8` (Dec 22, 2026), generated with `git format-patch`. Verified to compile and link cleanly on Android NDK 30 / CMake 3.31.6 (`v32`).
 
 Every patch is strictly gated on `IsPowerVR()` (`properties.properties.vendorID == 0x1010`), matching Eden's existing vendor/driver quirk pattern in `vulkan_device.cpp` (`is_nvidia`, `is_amd`, `is_intel_windows`, `is_mvk`, `is_qualcomm`, `is_turnip`). **No behavior changes on Adreno (Qualcomm/Turnip), Mali, Samsung Xclipse, or desktop GPUs.**
 
 Apply in order (`0001` → `0004`):
 
 ```bash
-git checkout e6bedeeef9934bb639294124d77bb8c50a64b37e
+git checkout 8bc56280e7287cc887479d5a2821858e279c67d8
 git am /path/to/eden-pixel-powervr/upstream-prs/000*.patch
 ```
 
